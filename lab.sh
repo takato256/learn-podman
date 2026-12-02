@@ -4,7 +4,7 @@ set -euo pipefail
 IMAGE=localhost/podman-lab/base:1
 SHARED=/opt/podman-lab
 BASE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-PACKAGES=(podman shadow-utils fuse-overlayfs slirp4netns openssh-server curl)
+PACKAGES=(podman shadow-utils fuse-overlayfs slirp4netns openssh-server curl openssl)
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 root_only() { [[ $EUID == 0 ]] || fail 'Run with sudo'; }
@@ -93,11 +93,12 @@ setup|verify)
     root_only; rocky9
     count=${2:-2}; [[ $count =~ ^([1-9]|10)$ ]] || fail 'Count must be 1-10'
     if [[ $1 == setup ]]; then
+        echo "WARNING: closed training VM only; managed users will be assigned the shared password hoge."
         # Install local RPMs when supplied; otherwise use preinstalled Podman.
         if [[ -f $BASE/assets/rpms/SHA256SUMS ]] && ! command -v podman >/dev/null; then
             (cd "$BASE/assets/rpms"; sha256sum -c SHA256SUMS; dnf --disablerepo='*' --setopt=localpkg_gpgcheck=1 install -y ./*.rpm)
         fi
-        for cmd in podman newuidmap newgidmap curl loginctl runuser sshd restorecon flock passwd; do
+        for cmd in podman newuidmap newgidmap curl loginctl runuser sshd restorecon flock passwd chpasswd openssl; do
             command -v "$cmd" >/dev/null || fail "Missing $cmd; install dependencies first"
         done
         [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || fail 'cgroups v2 required'
@@ -121,16 +122,12 @@ setup|verify)
             [[ $(getent passwd "$user" | cut -d: -f6) == /home/$user ]] || fail "Unexpected home: $user"
             if id -nG "$user" | tr ' ' '\n' | grep -Eq '^(wheel|sudo|docker)$'; then fail "Privileged account: $user"; fi
             chmod 0700 "/home/$user"
-            # Never store or print passwords; keep already configured passwords.
-            state=$(passwd -S "$user" | awk '{print $2}')
-            case $state in
-                P|PS) echo "$user: existing password retained" ;;
-                *)
-                    [[ -t 0 ]] || fail "Interactive terminal required to set password for $user"
-                    echo "Set an individual SSH password for $user"
-                    passwd "$user"
-                    ;;
-            esac
+            # Closed training VM only: deliberately weak shared password.
+            # Set a salted SHA-512 password hash for this managed account only.
+            # Do not modify the host-wide PAM password quality policy.
+            hash=$(printf '%s\n' hoge | openssl passwd -6 -stdin)
+            printf '%s:%s\n' "$user" "$hash" | chpasswd -e
+            unset hash
             state=$(passwd -S "$user" | awk '{print $2}')
             [[ $state == P || $state == PS ]] || fail "No usable password for $user"
             # Default Rocky useradd assigns subids. Check coverage and overlaps.

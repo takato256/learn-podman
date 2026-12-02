@@ -4,11 +4,11 @@ Rocky Linux 9 / Rootless Podman / 閉域 Sandbox 対応
 
 ## はじめに
 
-本教材は、Linux の基本操作（`cd`、`ls`、`cat` など）を理解しているコンテナ初心者を対象とする。配布された `podman-lab-password.zip` で構築した参加者別環境で、コンテナの作成からデータ永続化、ネットワーク、イメージ作成、障害調査までを学ぶ。
+本教材は、Linux の基本操作（`cd`、`ls`、`cat` など）を理解しているコンテナ初心者を対象とする。配布された `podman-lab-hoge.zip` で構築した参加者別環境で、コンテナの作成からデータ永続化、ネットワーク、イメージ作成、障害調査までを学ぶ。
 
 - 想定時間：基本編（第1〜8章）約90分、応用編（第9〜15章）約90分。進行により調整する。
 - 前提：管理者による `lab.sh setup 2` と `lab.sh verify 2` が完了し、参加者の SSH ID・PW認証が設定済みであること。
-- 演習ユーザー：`lab01`〜`lab10`。検証環境では `lab01` と `lab02`。
+- 演習ユーザー：`lab01`〜`lab10`。検証環境では `lab01` と `lab02`。共通PWは `hoge`、接続先の表記も `hoge`。
 - 使用イメージ：`localhost/podman-lab/base:1`（BusyBox 1.37 を基に事前配布されたイメージ）。
 - インターネット接続は不要。演習では `podman pull`、`dnf install` を実行しない。
 - コマンドは上から順に実行する。章を飛ばす場合は、第2章の変数設定と依存する演習を済ませる。
@@ -94,19 +94,27 @@ BusyBoxは多数の基本的なUnixコマンドを小さな実行ファイルに
 
 ### 2.1 SSHでログイン
 
-自分の端末で、管理者から指定されたVMのIPアドレスに置き換えて実行する。SSHはID（ユーザー名）・PW（パスワード）認証を使用する。公開鍵の作成・登録は不要。初回はホスト鍵の指紋を管理者の情報と照合する。
+自分の端末で実行する。接続先 `hoge` は演習VMのホスト名（または置換用の表記）。DNSやhostsで名前解決できるようにするか、@の右側の `hoge` を管理者から指定された実際のVMのIPアドレスに置き換える。SSHはID（ユーザー名）・PW（パスワード）認証を使用する。公開鍵の作成・登録は不要。初回はホスト鍵の指紋を管理者の情報と照合する。
 
 ```bash
-ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab01@VM_IP
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab01@hoge
 ```
 
 lab02の参加者は次を実行する。
 
 ```bash
-ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@VM_IP
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@hoge
 ```
 
-`password:` と表示されたら管理者から個別に通知されたパスワードを入力する。入力文字は表示されない。パスワードをコマンドや教材に記載しない。
+`password:` と表示されたら共通パスワード `hoge` を入力する。入力文字は表示されない。
+
+| 項目 | 参加者1 | 参加者2 |
+|---|---|---|
+| SSH接続先 | hoge | hoge |
+| SSH ID | lab01 | lab02 |
+| SSH PW | hoge | hoge |
+
+共通パスワードは閉域の使い捨て演習環境専用。他の参加者のアカウントにはログインしないこと。参加者間の機密性は保証されないため、機密データを扱わない。
 
 以後、特記しない限りSSH先のホスト側シェルで実行する。
 
@@ -461,7 +469,7 @@ curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
 Hello from lab01
 ```
 
-lab02は18082。`127.0.0.1` はVMのループバックであり、参加者のPCから直接 `VM_IP:18081` で接続する構成ではない。
+lab02は18082。`127.0.0.1` はVMのループバックであり、参加者のPCから直接 `hoge:18081` で接続する構成ではない。
 
 ### 8.2 HTMLの変更
 
@@ -482,7 +490,7 @@ podman logs web
 PCの別端末で、lab01の例：
 
 ```bash
-ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -N -L 127.0.0.1:28081:127.0.0.1:18081 lab01@VM_IP
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -N -L 127.0.0.1:28081:127.0.0.1:18081 lab01@hoge
 ```
 
 ブラウザで `http://127.0.0.1:28081/` を開く。lab02ならVM側ポートを18082に変更する。SSHサーバーが転送を許可する場合のみ利用できる。終了は Ctrl+C。
@@ -1042,7 +1050,7 @@ sudo bash lab.sh setup 2
 sudo bash lab.sh verify 2
 ```
 
-SSH ID・PW認証の設定とパスワードの再設定は簡易版READMEを参照。参加者は別アカウントでログインし、同じ名前・異なるポートで操作する。Pod演習は追加のinfraイメージを取得しない設定で動作するか、ネットワーク演習はDNSが動作するかも事前に確認する。演習時には検証用ポートを空ける。
+SSH ID・PW認証の設定と共通パスワード `hoge` の再設定は簡易版READMEを参照。参加者は別アカウントでログインし、同じ名前・異なるポートで操作する。Pod演習は追加のinfraイメージを取得しない設定で動作するか、ネットワーク演習はDNSが動作するかも事前に確認する。演習時には検証用ポートを空ける。
 
 10人へ拡張する場合は `sudo bash lab.sh setup 10` と `sudo bash lab.sh verify 10` を実行する。ユーザー認証・リソース・ディスク空き容量を確認する。ディスククォータは簡易版では設定されない。
 

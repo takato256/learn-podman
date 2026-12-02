@@ -1,10 +1,10 @@
-# Podman 演習環境（簡易版・SSH ID/PW認証）
+# Podman 演習環境（簡易版・閉域演習用共通PW）
 
 Rocky Linux 9 VM 1台で、参加者ごとの Rootless Podman 環境を作る。初期値は2人、最大10人。参加者には sudo を付与しない。コンテナの中に Podman を入れる構成ではない。
 
 ## 構成・前提
 
-- lab01〜lab10：各自のホーム、Podmanストレージ、ボリュームを使用。SSHはユーザー名・パスワード認証（公開鍵不要）。
+- lab01〜lab10：各自のホーム、Podmanストレージ、ボリュームを使用。SSHはユーザー名・パスワード認証（公開鍵不要）。全演習ユーザーの共通PWは `hoge`。接続先の表記も `hoge` とする。
 - ホスト公開ポートは lab01=18081、lab02=18082、…、lab10=18090。127.0.0.1 のみにバインドする演習。
 - 共通の配布イメージ：`localhost/podman-lab/base:1`（BusyBox）。各ユーザーのストレージにロードする。
 - Rocky Linux 9、systemd、cgroups v2、SELinux Enforcing推奨。ローカルのホームディレクトリを使う。
@@ -29,7 +29,7 @@ sudo bash lab.sh prepare all
 
 ## 2. 2人分の構築（閉域VM）
 
-管理者として、転送先のディレクトリで実行する。SSH設定を変更するため、VMコンソールまたは既存の管理者セッションを維持する。新規・ロック済みの演習ユーザーのパスワードは対話入力する。
+管理者として、転送先のディレクトリで実行する。SSH設定を変更するため、VMコンソールまたは既存の管理者セッションを維持する。対象の演習ユーザーのパスワードは自動で `hoge` に設定する。再実行時も上書きする。
 
 ```bash
 sudo bash lab.sh setup 2
@@ -49,7 +49,7 @@ sudo dnf --disablerepo='*' \
   --setopt=lab-baseos.gpgcheck=1 --setopt=lab-appstream.gpgcheck=1 \
   --setopt=lab-baseos.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9 \
   --setopt=lab-appstream.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9 \
-  install -y podman shadow-utils fuse-overlayfs slirp4netns openssh-server curl
+  install -y podman shadow-utils fuse-overlayfs slirp4netns openssh-server curl openssl
 ```
 
 検証は全参加者の同名Webコンテナを同時に稼働させ、各ポートの応答・Rootless状態・ストレージ分離・コンテナ削除後のデータ保持を確認する。検証用コンテナ・ボリュームは自動削除する。演習で使用するポートが空いている状態で実施する。
@@ -58,7 +58,16 @@ sudo dnf --disablerepo='*' \
 
 ## 3. SSHログイン（ID・PW認証）
 
-`setup 2` の実行中に `lab01` と `lab02` のパスワードをそれぞれ `passwd` で入力する。画面には入力文字が表示されない。十分に長く、参加者ごとに異なるパスワードを設定し、安全な経路で本人に通知する。固定パスワードはスクリプトや配布ファイルに含めない。既存の有効なパスワードは再構築時に維持する。
+`setup 2` を実行すると、管理対象の `lab01` と `lab02` に共通パスワード `hoge` を自動設定する。対話入力は不要。再実行時も対象ユーザーのパスワードを `hoge` に戻す。
+
+| 項目 | 参加者1 | 参加者2 |
+|---|---|---|
+| 接続先 | hoge | hoge |
+| SSH ID | lab01 | lab02 |
+| SSH PW | hoge | hoge |
+| SSHポート | 22 | 22 |
+
+**閉域の使い捨て演習VM専用。** このパスワードは配布ファイルに平文で記載されている。誰でも他の演習アカウントにログインできるため、本人性や参加者間の機密性は保証しない。実環境・外部公開環境・機密データを扱う環境には使用しない。スクリプトは個々の演習アカウントにソルト付きハッシュを設定し、ホスト全体のPAMパスワード品質設定は変更しない。
 
 スクリプトは `/etc/ssh/sshd_config.d/00-podman-lab.conf` を作成し、管理マーカーのある演習ユーザーだけに次の設定を適用する（2人の場合）。
 
@@ -73,24 +82,19 @@ Match User lab01,lab02
 
 `sshd -t` と `sshd -T -C` による構文・適用設定の検査を実施し、成功した場合は `sshd` をreloadする。失敗時は追加設定を復元する。一般の管理者やrootのSSH設定は変更しない。Rocky標準の `Include /etc/ssh/sshd_config.d/*.conf` が必要。既存のMatch、AllowUsers/DenyUsers、PAM等のポリシーによりログインが拒否される場合は管理者が確認する。接続元の制限やfirewalldは組織の規則に従い別途設定する。
 
-管理者がパスワードを変更・再設定する場合：
+管理者が共通パスワードを再設定する場合は `sudo bash lab.sh setup 2` を再実行する（対象2人のPWが `hoge` に戻る）。
+
+接続先 `hoge` はIPアドレスそのものではなく、演習VMを指すホスト名または置換用の表記である。参加者の端末側でDNSまたはhostsファイルを設定するか、コマンド内の `hoge`（@の右側）を実際のVMのIPアドレスに置き換える。VMのIPは管理者が `ip -br addr` で確認する。例えばVMのIPが `192.0.2.10` の場合、クライアント側hostsに `192.0.2.10 hoge` を登録する（このIPは説明用であり実際の値に置換する）。VMのIPやホスト名はスクリプトから変更しない。初回接続時はホスト鍵の指紋を管理者の情報と照合する。
 
 ```bash
-sudo passwd lab01
-sudo passwd lab02
-```
-
-参加者は自分の端末で `VM_IP` を実際のIPに置き換えて実行する。初回接続時はホスト鍵の指紋を管理者の情報と照合する。
-
-```bash
-ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab01@VM_IP
-# lab01のパスワードを入力（表示されない）
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab01@hoge
+# パスワード hoge を入力（表示されない）
 ```
 
 lab02の場合：
 
 ```bash
-ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@VM_IP
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@hoge
 ```
 
 ログイン後：
@@ -240,7 +244,7 @@ sudo bash lab.sh setup 10
 sudo bash lab.sh verify 10
 ```
 
-新規ユーザーのSSHパスワードを対話入力する。既存のパスワードは維持する。CPU・メモリ・ディスク使用量を確認する。
+lab01〜lab10のパスワードはすべて `hoge` に自動設定する（既存の対象ユーザーも上書き）。CPU・メモリ・ディスク使用量を確認する。
 
 ## 6. 注意・トラブルシューティング
 
