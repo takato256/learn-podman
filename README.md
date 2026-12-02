@@ -1,125 +1,216 @@
-# Podman Offline Lab
+# Podman 演習環境（簡易版）
 
-Rocky Linux 9 の閉域 VM 1 台で、2 名（最大 10 名）が Rootless Podman を同時に学ぶ PoC 用教材です。外部 RPM リポジトリやコンテナレジストリを演習中に使用しません。
+Rocky Linux 9 VM 1台で、参加者ごとの Rootless Podman 環境を作る。初期値は2人、最大10人。参加者には sudo を付与しない。コンテナの中に Podman を入れる構成ではない。
 
-## 構成と前提
+## 構成・前提
 
-- 検証 VM: 4 vCPU / 8 GiB RAM / 50 GiB SSD、Rocky Linux 9、SELinux enforcing、ローカルファイルシステムの `/home`。
-- 10 名: 8–16 vCPU / 16–32 GiB RAM / 100–150 GiB SSD を開始目安とし、実測で調整。
-- 各参加者: `podlab01` ～ `podlab10` の一般ユーザー。sudo 不要。コンテナ、イメージ、ボリュームはユーザーごとのストレージで管理。SSH は参加者自身の公開鍵を登録。
-- イメージ: `localhost/podman-lab/base:1`（Rocky 9、Python 3、SQLite モジュール、curl、tar 等）。SQLite はサーバ型DBではなくファイル型DB。演習では Python の標準ライブラリを利用。
-- ネットワーク: 基本は `--network=none`、通信演習のみ `--internal` の専用ネットワーク。Netavark + aardvark-dns を前提とする。ホスト側へのポート公開なし。
-- 配布物: 本リポジトリはソースのみ。RPM、ISO、イメージ tar は付属しない。別途管理者が許可された経路で持ち込む。オンライン準備機は同じ CPU アーキテクチャ・Rocky 9 を推奨。ネットワークアクセスできる準備機が存在しない場合は、信頼できる既存のイメージと必要な RPM を管理者から受領する必要がある。
-- ホストの Podman と SELinux は変更を最小限にする。Rootless は強いマルチテナント境界ではない。信頼できる研修参加者向け。管理者は閉域化、FW、SSH アクセス制御、容量制限、OS 更新を別途実施する。
+- lab01〜lab10：各自のホーム、Podmanストレージ、ボリュームを使用。
+- ホスト公開ポートは lab01=18081、lab02=18082、…、lab10=18090。127.0.0.1 のみにバインドする演習。
+- 共通の配布イメージ：`localhost/podman-lab/base:1`（BusyBox）。各ユーザーのストレージにロードする。
+- Rocky Linux 9、systemd、cgroups v2、SELinux Enforcing推奨。ローカルのホームディレクトリを使う。
+- VM目安：2人は4 vCPU/8GB RAM/40GB、10人は8 vCPU/16〜24GB RAM/100GB以上。実負荷に応じて調整。
+- 1ユーザーのリソース上限：CPU 1論理CPU相当、メモリ1.5GiB（1GiBで抑制開始）、TasksMax=512。ディスク制限はなし。
 
-## ファイル構成
+## 1. 資材準備（インターネットに接続できる Rocky Linux 9）
 
-```
-README.md
-.gitignore
-prepare-online.sh    # 接続可能な準備機でイメージ生成
-setup-host.sh        # 閉域 VM の Podman/sshd 準備
-admin.sh             # 配布物の設置・アカウント作成・公開鍵登録
-init-user.sh         # 参加者が自分の領域へ load
-smoke-test.sh        # 参加者単位の簡易動作試験
-image/Containerfile
-image/notes.py
-examples/Containerfile
-examples/index.html
-examples/.containerignore
-docs/EXERCISE.md     # 参加者用課題と手順
-docs/ANSWERS.md     # 総合課題の解答例
-docs/VALIDATION.md  # 検証状況
-```
-
-## 1. 接続可能な準備機（管理者）
-
-Rocky Linux 9 上で Podman を導入し、一般ユーザーの Rootless Podman で実行する例（rootful でも可。ただし一貫して同一ユーザーで実施）。
+対象VMと同じCPUアーキテクチャ・互換性のある Rocky 9 の環境で実行する。配布ZIPにはRPM・イメージ本体は入っていない。
 
 ```bash
-sudo dnf install -y podman
-bash ./prepare-online.sh
+# イメージのみ（対象VMにPodmanと依存パッケージが導入済みの場合）
+sudo bash lab.sh prepare
+
+# またはイメージとRPM一式（対象VMにPodmanがない場合）
+sudo bash lab.sh prepare all
 ```
 
-`dist/base.tar`、`dist/build-info.txt`、`dist/SHA256SUMS` が生成される。イメージはビルド時点の Rocky 9 タグと RPM を使用しているため、厳密な再現性が必要ならベースイメージの digest と RPM のバージョンを固定すること。チェックサムは転送破損の検知用であり、署名ではない。信頼できる搬入経路と管理者によるイメージスキャンを別途実施する。
+`assets/` が自動生成される。RPMの取得先は準備側の有効なリポジトリ。対象OSとパッケージの互換性を確認する。既存のRPM一式に別バージョンを混ぜない。イメージタグは固定digestではないため、再現性が必要なら組織で承認済みのdigestを指定するようスクリプトを変更する。
 
-ソース一式と `dist/` の3ファイルを許可された媒体で閉域 VM に転送する。GitHub にイメージや鍵をアップロードする必要はない。
+`lab.sh`、`README.md`、`assets/` を承認済みの搬入経路で対象VMへ転送する。チェックサムは搬入時の破損確認用であり、署名や信頼できる経路の代替ではない。
 
-## 2. 閉域 VM（管理者）
+## 2. 2人分の構築（閉域VM）
 
-Podman 等が導入済みの場合:
+管理者として、転送先のディレクトリで実行する。
 
 ```bash
-sudo bash ./setup-host.sh
+sudo bash lab.sh setup 2
+sudo bash lab.sh verify 2
 ```
 
-未導入の場合、OS と同じアーキテクチャ・互換性のある Rocky Linux 9 **DVD ISO**（Minimal/Boot ISO ではなく BaseOS と AppStream を含むもの）を入手して整合性を確認し、読み取り専用でマウントする。
+Podman未導入で `assets/rpms/` がある場合、ローカルRPMからインストールする。Podman導入済みの場合はRPM導入を省略する。不足パッケージがあれば管理者が補う。RPMインストール時はRockyの署名鍵を使用する（事前に信頼済み鍵を用意）。
+
+RPMを取得できない場合は Rocky Linux 9 のフルDVD ISOを利用する方法もある（マウントパス例）。
 
 ```bash
-sudo mkdir -p /mnt/rocky-dvd
-sudo mount -o loop,ro /path/to/Rocky-9-dvd.iso /mnt/rocky-dvd
-sudo bash ./setup-host.sh /mnt/rocky-dvd
+sudo mkdir -p /mnt/rocky
+sudo mount -o loop,ro Rocky-9-dvd.iso /mnt/rocky
+sudo dnf --disablerepo='*' \
+  --repofrompath=lab-baseos,file:///mnt/rocky/BaseOS \
+  --repofrompath=lab-appstream,file:///mnt/rocky/AppStream \
+  --setopt=lab-baseos.gpgcheck=1 --setopt=lab-appstream.gpgcheck=1 \
+  --setopt=lab-baseos.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9 \
+  --setopt=lab-appstream.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9 \
+  install -y podman shadow-utils fuse-overlayfs slirp4netns openssh-server curl
 ```
 
-外部 repo を全て無効化した DNF コマンドでインストールする。RPM の GPG 検証は有効。DVD が OS より古いと依存関係を解決できない場合がある。`--nogpgcheck` や強制ダウングレードは行わず、適合するメディアまたは管理済みオフライン RPM リポジトリを準備する。既存の sshd 設定は変更しない。SSH の鍵認証・FW・接続元許可は VM 管理者が確認する。
+検証は全参加者の同名Webコンテナを同時に稼働させ、各ポートの応答・Rootless状態・ストレージ分離・コンテナ削除後のデータ保持を確認する。検証用コンテナ・ボリュームは自動削除する。演習で使用するポートが空いている状態で実施する。
+
+既存の管理対象外の `lab01` 等が存在すると停止する。前の詳細版で作成済みのアカウントは管理マーカーのUIDが一致すれば再利用するが、旧イメージタグが同一の場合は既存イメージを使用する。新規VMでの検証を推奨。人数を減らして再実行しても既存ユーザーは削除しない。
+
+## 3. ログイン準備
+
+固定パスワード・秘密鍵は配布しない。SSHの認証は管理者が参加者ごとに用意する。公開鍵認証を推奨。例えば、参加者本人から受け取った公開鍵ファイル `lab01.pub` を管理者が検証し、以下を実行する（新規アカウント用。既存のauthorized_keysは上書きしない）。
 
 ```bash
-sudo bash ./admin.sh stage ./dist
-sudo bash ./admin.sh create 2
-sudo bash ./admin.sh list
-# 参加者から受け取った公開鍵のみを指定
-sudo bash ./admin.sh key 1 /path/to/person01.pub
-sudo bash ./admin.sh key 2 /path/to/person02.pub
+sudo install -d -m 700 -o lab01 -g lab01 /home/lab01/.ssh
+sudo test ! -e /home/lab01/.ssh/authorized_keys && \
+  sudo install -m 600 -o lab01 -g lab01 lab01.pub /home/lab01/.ssh/authorized_keys
+sudo restorecon -RF /home/lab01/.ssh
 ```
 
-`create` は既存の管理対象アカウントを維持して不足分だけ追加する。`key` は指定ユーザーの authorized_keys を置換するため、鍵ローテーション時は注意。既存の同名アカウントを取り込まない。公開鍵以外の認証情報はリポジトリに置かない。初期パスワードは設定せず、パスワードをロックする。PAM 付きの標準的な Rocky sshd 設定を前提とする。SSH が拒否される場合は `journalctl -u sshd` と PAM/sshd のポリシーを確認し、パスワード認証の緩和で回避しないこと。
-
-## 3. 参加者
+lab02以降も同様。環境のSSH/PAM設定によりアカウントのロック状態等の調整が必要な場合は管理者が対応する。パスワード認証を組織が許可している場合は `sudo passwd lab01` で個別設定も可能（使い回し禁止）。SSHの許可元とfirewalldは組織のルールに合わせる。スクリプトはfirewalldやSSH認証設定を変更しない。
 
 ```bash
-ssh podlab01@VM_IP
-/opt/podman-offline-lab/init-user.sh
-/opt/podman-offline-lab/smoke-test.sh
-podman info --format '{{.Host.NetworkBackend}}'
+ssh lab01@VM_IP
+# 参加者別にログインする。sudo podman は使わない。
+podman info --format '{{.Host.Security.Rootless}}' # true
+podman images
 ```
 
-`netavark` と表示される環境を推奨。初期化は参加者本人の SSH セッションで実行し、sudo は使わない。`podman ps` が他人のコンテナを表示しないことを確認。参加者02は `podlab02@VM_IP` で同様に実施する。演習手順は [docs/EXERCISE.md](docs/EXERCISE.md)。VM 上でも `/opt/podman-offline-lab/docs/EXERCISE.md` で参照できる。
+## 4. 演習（参加者向け）
 
-## 4. 10名への拡張・同時操作
+SSHで自分のユーザーにログインして実施する。外部アクセス防止のため `--pull=never` を明示する（これ自体は通信遮断機能ではない）。各演習で使う名前は自分の管理領域内で一意にする。
 
 ```bash
-sudo bash ./admin.sh create 10
-# 3～10人目の公開鍵をそれぞれ登録する
+IMAGE=localhost/podman-lab/base:1
+PORT=$((18080 + 10#${USER#lab}))
 ```
 
-各参加者が `init-user.sh` を実行するため、イメージのストレージ容量は人数分必要。管理者は `df -h /home /opt`、`df -i /home`、`free -h`、`systemd-cgtop` を使って同時負荷を監視する。ユーザーのログイン後、必要に応じて `user-UID.slice` に制限を設定する例（UID を確認して適用）:
+### 1. 基本操作
 
 ```bash
-uid=$(id -u podlab01)
-sudo systemctl set-property "user-${uid}.slice" MemoryMax=2G CPUQuota=200% TasksMax=512
+podman run -d --pull=never --name demo "$IMAGE" sleep 3600
+podman ps
+podman exec demo echo hello
+podman stop demo
+podman start demo
+podman rm -f demo
 ```
 
-ユーザー単位のディスク容量は別途ファイルシステムのクォータなどで制限する。rootless の名前空間はユーザー間のストレージ分離には有効だが、一般ユーザーのホストシェルからのネットワーク操作や資源枯渇を禁止するものではない。`--internal` は演習用ネットワークの設定であり、強制的なアクセス制御ではない。必要なら VM 外側のファイアウォール、SSH の `Match Group/User` 設定、外部への通信遮断、専用VM方式を検討する。
+### 2. コンテナ書き込みレイヤー
 
-## 5. 永続化・終了時の注意
+```bash
+podman run -d --pull=never --name writable "$IMAGE" sleep 3600
+podman exec writable sh -c 'echo test > /tmp/message'
+podman stop writable
+podman start writable
+podman exec writable cat /tmp/message  # test
+podman rm -f writable
+podman run --rm --pull=never "$IMAGE" cat /tmp/message # 存在しない（想定）
+```
 
-- `podman stop/start`: 同じコンテナの書き込みレイヤーは残る。`rm`: そのレイヤーを削除。Named Volume と Bind Mount は別管理。
-- `podman volume rm`、`podman system reset`、ホストの `/home` 削除などはデータ喪失につながる。共有研修 VM で管理者が一括 prune/reset しない。
-- 自動起動は設定していない。VM 再起動後は `podman start` で既存コンテナを再開、または同じボリュームを指定して再作成する。データ永続化とサービス自動起動は異なる。
-- 演習後にユーザーを削除する場合、先に参加者のバックアップを退避し、本人にリソースを停止・削除させる。`userdel -r` はホームを消すため本キットでは自動化しない。
-- `podman save` はイメージの保存でありボリュームは含まない。DB を tar でバックアップする前に書き込み元を停止する。実システムでは DB 固有のバックアップ方式も検討する。
+### 3. 名前付きボリュームによる永続化
 
-## 6. GitHub 公開
+```bash
+podman volume create labdata
+podman run --rm --pull=never -v labdata:/data "$IMAGE" sh -c 'echo persistent > /data/message'
+podman run --rm --pull=never -v labdata:/data:ro "$IMAGE" cat /data/message
+podman volume inspect labdata
+```
 
-ソースのみをコミットする。`.gitignore` を同梱。公開前に `git status --short --ignored` と `git diff --cached` を確認。固定の認証情報は使用していないが、生成物・鍵・実際の接続先などは別途確認する。GitHub の公開範囲やライセンスは運営者が決定する（ライセンス未指定のため本キットには含めていない）。
+最初のコンテナは削除されているが、別コンテナから `persistent` を参照できる。
 
-## 参考
+### 4. バインドマウント・SELinux
 
-- https://docs.podman.io/en/stable/markdown/podman.1.html
-- https://docs.podman.io/en/stable/markdown/podman-save.1.html
-- https://docs.podman.io/en/latest/markdown/podman-load.1.html
-- https://docs.podman.io/en/stable/markdown/podman-build.1.html
-- https://docs.podman.io/en/stable/markdown/podman-network-create.1.html
-- https://hub.docker.com/r/rockylinux/rockylinux/tags
+```bash
+mkdir -p ~/podman-lab-work/web
+printf 'hello from %s\n' "$USER" > ~/podman-lab-work/web/index.html
+podman run --rm --pull=never -v "$HOME/podman-lab-work/web:/data:ro,Z" "$IMAGE" cat /data/index.html
+ls -Zd ~/podman-lab-work/web
+```
 
-実機検証の状態は [docs/VALIDATION.md](docs/VALIDATION.md) を参照。
+`:Z` は対象ディレクトリをコンテナ専用のSELinuxラベルに変更する。共有資材やホーム全体などには付けない。
+
+### 5. Webコンテナとポート公開
+
+```bash
+podman run -d --pull=never --name web -p "127.0.0.1:$PORT:8080" \
+  -v "$HOME/podman-lab-work/web:/www:ro,Z" "$IMAGE" httpd -f -p 8080 -h /www
+curl "http://127.0.0.1:$PORT/"
+podman port web
+podman rm -f web
+```
+
+別の参加者も同名 `web` で同時に起動できるが、ホスト公開ポートは重複させない。
+
+### 6. イメージビルド
+
+```bash
+cd ~/podman-lab-work
+cat > Containerfile <<'BUILD'
+FROM localhost/podman-lab/base:1
+COPY web/index.html /www/index.html
+CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]
+BUILD
+podman build --pull=never --network=none -t localhost/my-web:1 .
+podman run --rm --pull=never localhost/my-web:1 cat /www/index.html
+```
+
+### 7. ネットワーク・Pod
+
+```bash
+podman network create labnet
+podman network inspect labnet
+podman pod create --name labpod --network labnet
+podman run -d --pull=never --pod labpod --name member "$IMAGE" sleep 3600
+podman pod ps
+podman pod rm -f labpod
+podman network rm labnet
+```
+
+### 8. イメージの保存・復元
+
+```bash
+podman save -o ~/podman-lab-work/my-web.tar localhost/my-web:1
+podman rmi localhost/my-web:1
+podman load -i ~/podman-lab-work/my-web.tar
+podman images
+```
+
+### 9. 障害調査
+
+```bash
+podman run --pull=never --name failed "$IMAGE" sh -c 'echo error >&2; exit 1'
+# 終了コード1が想定結果。続けて調査する。
+podman ps -a
+podman logs failed
+podman inspect --format '{{.State.ExitCode}}' failed
+podman rm failed
+```
+
+### 10. 演習の初期化
+
+自分の演習ユーザーで実行。**自分のPodmanデータすべてと `~/podman-lab-work` を削除**する。必要な成果物は退避する。実行後、共通イメージを再ロードする。
+
+```bash
+/opt/podman-lab/lab.sh reset --yes
+```
+
+## 5. 10人への拡張
+
+元の資材があるディレクトリで管理者が実行。
+
+```bash
+sudo bash lab.sh setup 10
+sudo bash lab.sh verify 10
+```
+
+新規ユーザーのSSH認証を準備する。CPU・メモリ・ディスク使用量を確認する。
+
+## 6. 注意・トラブルシューティング
+
+- ユーザー分離はRootless Podmanの管理領域単位。VM単位の隔離ではない。カーネル、ネットワーク、ポート、ディスクは共有。他の参加者がlocalhostのHTTPポートへ接続できることがある。信頼できる参加者向けとし、攻撃演習・機密データは扱わない。
+- 外部接続の禁止はSandbox側のネットワークポリシーで担保する。`--pull=never` はイメージの自動取得を禁止するだけ。
+- rootlessで失敗する場合は `grep '^lab01:' /etc/subuid /etc/subgid`、`loginctl user-status lab01`、`podman info`（本人）を確認。SELinuxを無効化しない。
+- ポート競合は管理者が `ss -lnt` で確認。ディスク容量は `df -h` と各自の `podman system df` で確認。ディスククォータは未実装。
+- `setup` ではsystemdユーザースライスへ制限を設定し、lingerを有効にするためログアウト後もプロセスが動作し得る。演習終了時は各自でコンテナを停止する。
+- スクリプトとREADMEの構文・対応関係は確認済みだが、Rocky Linux VM上の実行検証は未実施。まず2人で `verify` を実施し、SSHログイン・閉域通信・一方のreset後の他方のデータ保持も手動で確認してから拡張する。
