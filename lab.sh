@@ -11,7 +11,7 @@ root_only() { [[ $EUID == 0 ]] || fail 'Run with sudo'; }
 rocky9() { . /etc/os-release; [[ $ID == rocky && ${VERSION_ID%%.*} == 9 ]] || fail 'Rocky Linux 9 required'; }
 as_user() {
     local user=$1 uid; shift; uid=$(id -u "$user")
-    (cd /; runuser -u "$user" -- env HOME="/home/$user" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@")
+    (cd /; runuser -u "$user" -- env HOME="/home/$user" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@") 9>&-
 }
 
 
@@ -69,6 +69,89 @@ configure_lab_ssh() {
     fi
 }
 
+# Serialize administrator operations, including removal of the state directory.
+admin_lock() {
+    exec 9>/run/lock/podman-lab.lock
+    flock -n 9 || fail 'Another podman-lab administrator operation is running'
+}
+
+reset_all() {
+    local state=/var/lib/podman-lab conf=/etc/ssh/sshd_config.d/00-podman-lab.conf
+    local header='# Managed by podman-lab; password-only training accounts'
+    local user uid marker i d key backup
+    local -a users=() uids=()
+    [[ ${1:-} == --yes && $# == 1 ]] || fail 'Deletes ALL managed lab accounts and data; use reset-all --yes'
+    [[ ! -L $state && ! -L $SHARED && ! -L $conf ]] || fail 'Unexpected symlink in lab paths'
+    # Validate every managed account before any destructive action.
+    for ((i=1;i<=10;i++)); do
+        printf -v user 'lab%02d' "$i"
+        marker=$state/$user.uid
+        [[ -e $marker || -L $marker ]] || continue
+        [[ -f $marker && ! -L $marker ]] || fail "Invalid marker: $marker"
+        uid=$(id -u "$user") || fail "Stale marker: $marker; inspect manually"
+        [[ $uid =~ ^[0-9]+$ && $uid != 0 && $(cat "$marker") == "$uid" ]] || fail "Unmanaged account: $user"
+        [[ $(getent passwd "$user" | cut -d: -f6) == /home/$user && ! -L /home/$user ]] || fail "Unexpected home: $user"
+        if id -nG "$user" | tr ' ' '\n' | grep -Eq '^(wheel|sudo|docker)$'; then fail "Privileged account: $user"; fi
+        # Never delete a separately mounted home or any nested host mount.
+        if findmnt -rn -o TARGET | awk -v h="/home/$user" '$0==h || index($0,h"/")==1 {found=1} END {exit !found}'; then
+            fail "Mounted filesystem under /home/$user; unmount it first"
+        fi
+        users+=("$user"); uids+=("$uid")
+    done
+    if [[ -e $conf ]]; then
+        [[ -f $conf && $(head -n 1 "$conf") == "$header" ]] || fail "Unmanaged SSH config: $conf"
+        sshd -t || fail 'Existing SSH configuration is invalid'
+    fi
+    echo "Removing managed users: ${users[*]:-(none)}"
+    for i in "${!users[@]}"; do
+        user=${users[i]}; uid=${uids[i]}
+        echo "Resetting $user (UID $uid)"
+        # Block new password logins, then end existing sessions.
+        usermod -L "$user"
+        usermod -s /sbin/nologin "$user"
+        loginctl disable-linger "$user"
+        if loginctl show-user "$user" >/dev/null 2>&1; then loginctl terminate-user "$user"; fi
+        systemctl stop "user-$uid.slice"
+        # Start a fresh user manager only for rootless cleanup, without an SSH login.
+        systemctl start "user@$uid.service"
+        if ! as_user "$user" podman system reset --force; then
+            systemctl stop "user-$uid.slice" || true
+            fail "Podman reset failed for $user; account is locked, rerun after investigation"
+        fi
+        if loginctl show-user "$user" >/dev/null 2>&1; then loginctl terminate-user "$user"; fi
+        systemctl stop "user-$uid.slice"
+        # userdel removes the local account, its home, and subordinate ID allocations.
+        userdel -r "$user" || fail "userdel failed for $user; inspect account/home before retrying"
+        # Remove only the named resource-limit drop-ins created by the old setup.
+        # Do not use systemctl revert: that can remove unrelated administrator settings.
+        for d in "/etc/systemd/system.control/user-$uid.slice.d" "/run/systemd/system.control/user-$uid.slice.d"; do
+            for key in CPUQuota CPUQuotaPerSecUSec MemoryHigh MemoryMax TasksMax; do
+                rm -f -- "$d/50-$key.conf"
+            done
+            if [[ -d $d ]]; then rmdir -- "$d" 2>/dev/null || true; fi
+        done
+        rm -f -- "$state/$user.uid"
+        echo "Removed: $user"
+    done
+    systemctl daemon-reload
+    if [[ -f $conf ]]; then
+        backup=$(mktemp /etc/ssh/sshd_config.d/.podman-lab-remove.XXXXXX)
+        mv -f -- "$conf" "$backup"
+        if sshd -t && { ! systemctl is-active --quiet sshd || systemctl reload sshd; }; then
+            rm -f -- "$backup"
+        else
+            mv -f -- "$backup" "$conf"; restorecon "$conf" || true
+            systemctl reload sshd || true
+            fail 'SSH cleanup failed; previous config restored'
+        fi
+    fi
+    # Delete only files installed by this project, leaving unknown files intact.
+    rm -f -- "$SHARED/base.tar" "$SHARED/base.tar.sha256" "$SHARED/lab.sh" "$state/setup.lock"
+    if [[ -d $SHARED ]]; then rmdir -- "$SHARED" 2>/dev/null || echo "WARNING: other files remain in $SHARED"; fi
+    if [[ -d $state ]]; then rmdir -- "$state" 2>/dev/null || echo "WARNING: other files remain in $state"; fi
+    echo 'RESET COMPLETE: managed lab environments removed; source assets and host packages retained.'
+}
+
 case ${1:-help} in
 prepare)
     root_only; rocky9
@@ -90,9 +173,10 @@ prepare)
     echo "Assets ready: $BASE/assets"
     ;;
 setup|verify)
-    root_only; rocky9
+    root_only; rocky9; admin_lock
     count=${2:-2}; [[ $count =~ ^([1-9]|10)$ ]] || fail 'Count must be 1-10'
     if [[ $1 == setup ]]; then
+        [[ $# -le 2 ]] || fail 'Usage: setup [1-10]'
         echo "WARNING: closed training VM only; managed users will be assigned the shared password hoge."
         # Install local RPMs when supplied; otherwise use preinstalled Podman.
         if [[ -f $BASE/assets/rpms/SHA256SUMS ]] && ! command -v podman >/dev/null; then
@@ -103,10 +187,10 @@ setup|verify)
         done
         [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || fail 'cgroups v2 required'
         [[ $(getenforce) == Enforcing ]] || echo 'WARNING: SELinux not enforcing'
+        [[ -f $BASE/assets/base.tar && -f $BASE/assets/base.tar.sha256 ]] || fail 'Missing assets/base.tar or base.tar.sha256; run prepare on a connected Rocky 9 VM and transfer assets/'
         (cd "$BASE/assets"; sha256sum -c base.tar.sha256)
         install -d -m 0755 "$SHARED"
         install -d -m 0700 /var/lib/podman-lab
-        exec 9>/var/lib/podman-lab/setup.lock; flock -n 9 || fail 'Another setup is running'
         install -m 0644 "$BASE/assets/base.tar" "$BASE/assets/base.tar.sha256" "$SHARED/"
         install -m 0755 "$BASE/lab.sh" "$SHARED/lab.sh"
         systemctl enable --now sshd
@@ -150,7 +234,7 @@ setup|verify)
     else
         name="lab-check-$(cat /proc/sys/kernel/random/uuid)"
         users=()
-        cleanup() { local u; for u in "${users[@]}"; do as_user "$u" podman rm -f "$name" >/dev/null 2>&1 || true; as_user "$u" podman volume rm "$name" >/dev/null 2>&1 || true; done; }
+        cleanup() { local u; for u in "${users[@]}"; do as_user "$u" podman rm -f -t 0 "$name" >/dev/null 2>&1 || true; as_user "$u" podman volume rm "$name" >/dev/null 2>&1 || true; done; }
         trap cleanup EXIT
         declare -A roots=()
         for ((i=1;i<=count;i++)); do
@@ -164,6 +248,14 @@ setup|verify)
             as_user "$user" podman run --rm --pull=never -v "$name:/data" "$IMAGE" sh -c 'echo "$1" > /data/index.html' sh "$user"
             as_user "$user" podman run -d --pull=never --name "$name" -p "127.0.0.1:$((18080+i)):8080" -v "$name:/www:ro" "$IMAGE" httpd -f -p 8080 -h /www >/dev/null
         done
+        # Check ordinary Unix home-directory permissions across all lab accounts.
+        for user in "${users[@]}"; do
+            for other in "${users[@]}"; do
+                [[ $user == "$other" ]] && continue
+                if as_user "$user" test -x "/home/$other"; then fail "$user can traverse /home/$other"; fi
+            done
+            echo "PASS: $user cannot traverse other lab home directories"
+        done
         # Check all web containers while they are running concurrently.
         for ((i=1;i<=count;i++)); do
             user=${users[i-1]}; result=''
@@ -175,19 +267,24 @@ setup|verify)
             echo "PASS: $user rootless / separate storage / concurrent HTTP"
         done
         for user in "${users[@]}"; do
-            as_user "$user" podman rm -f "$name" >/dev/null
+            as_user "$user" podman rm -f -t 0 "$name" >/dev/null
             [[ $(as_user "$user" podman run --rm --pull=never -v "$name:/data:ro" "$IMAGE" cat /data/index.html) == "$user" ]] || fail "Persistence: $user"
             echo "PASS: $user persistent volume"
         done
     fi
     ;;
+reset-all)
+    root_only; rocky9; admin_lock
+    shift; reset_all "$@"
+    ;;
 reset)
     [[ $EUID != 0 && $(id -un) =~ ^lab(0[1-9]|10)$ ]] || fail 'Run as a lab user (not root)'
     [[ ${2:-} == --yes ]] || fail 'Deletes ALL your Podman data and ~/podman-lab-work; add --yes to confirm'
     (cd "$SHARED"; sha256sum -c base.tar.sha256)
+    cd "$HOME"
     podman unshare rm -rf -- "$HOME/podman-lab-work"
     podman system reset --force
     podman load -i "$SHARED/base.tar"
     ;;
-*) echo 'Usage: sudo ./lab.sh prepare [all] | setup [2-10] | verify [2-10]; /opt/podman-lab/lab.sh reset --yes (as lab user)' ;;
+*) echo 'Usage: sudo ./lab.sh prepare [all] | setup [1-10] | verify [1-10] | reset-all --yes; /opt/podman-lab/lab.sh reset --yes (as lab user)' ;;
 esac

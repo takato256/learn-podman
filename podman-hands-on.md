@@ -4,17 +4,30 @@ Rocky Linux 9 / Rootless Podman / 閉域 Sandbox 対応
 
 ## はじめに
 
-本教材は、Linux の基本操作（`cd`、`ls`、`cat` など）を理解しているコンテナ初心者を対象とする。配布された `podman-lab-hoge.zip` で構築した参加者別環境で、コンテナの作成からデータ永続化、ネットワーク、イメージ作成、障害調査までを学ぶ。
+本教材は、Linux の基本操作（`cd`、`ls`、`cat` など）を理解しているコンテナ初心者を対象とする。配布された `podman-lab-direct.zip` で構築した参加者別環境で、コンテナの作成からデータ永続化、ネットワーク、イメージ作成、障害調査までを学ぶ。
 
 - 想定時間：基本編（第1〜8章）約90分、応用編（第9〜15章）約90分。進行により調整する。
 - 前提：管理者による `lab.sh setup 2` と `lab.sh verify 2` が完了し、参加者の SSH ID・PW認証が設定済みであること。
 - 演習ユーザー：`lab01`〜`lab10`。検証環境では `lab01` と `lab02`。共通PWは `hoge`、接続先の表記も `hoge`。
 - 使用イメージ：`localhost/podman-lab/base:1`（BusyBox 1.37 を基に事前配布されたイメージ）。
 - インターネット接続は不要。演習では `podman pull`、`dnf install` を実行しない。
-- コマンドは上から順に実行する。章を飛ばす場合は、第2章の変数設定と依存する演習を済ませる。
-- コードブロック内の `#` はコメント。プロンプト記号は付けていない。
+- コマンドは上から順に実行する。章を飛ばす場合は、第2章の準備と依存する演習を済ませる。
+- コードブロック内の `#` はコメント。プロンプト記号は付けていない。`bash` または `sh` のブロックを実行し、`text` のブロックは図や想定結果として読む。
+- 演習用の `export`、変数定義、`source` は不要。イメージ名・ポート・作業パスを直接指定する。`~` は現在ログインしているユーザーのホームディレクトリを示す。`echo $?` の `$?` は直前のコマンドの終了コードを表示するシェルの特殊パラメーターで、事前設定は不要。
+
 - 実行結果は例であり、ID・日時・IP・バージョンなどは環境によって異なる。
 - **参加者は `sudo podman` を実行しない。** 共有 VM の管理設定も変更しない。
+
+### コマンドを入力する場所
+
+| 表記 | 入力する場所 | プロンプト例（入力不要） |
+|---|---|---|
+| 【PC】 | 参加者のPC、またはSSH接続前の端末 | `user@pc` |
+| 【VM・演習ユーザー】 | SSHログイン後のRocky Linux上（lab01〜lab10） | `[lab01@localhost ~]$` |
+| 【コンテナ内】 | `podman run -it` や `podman exec -it` で入ったBusyBox内 | `/ #` |
+| 【管理者】 | Rocky Linuxの管理端末（rootまたはsudo可能なユーザー） | `[root@localhost ~]#` |
+
+`exit` でコンテナ内からVMの演習ユーザーに戻る。VMの演習ユーザーから `exit` するとSSH接続が終了する。場所が分からなくなった場合は `whoami` と `hostname` で確認する（コンテナ内のrootはVMのrootとは異なる）。
 
 ## 第1章 コンテナとPodmanの基礎知識
 
@@ -94,13 +107,17 @@ BusyBoxは多数の基本的なUnixコマンドを小さな実行ファイルに
 
 ### 2.1 SSHでログイン
 
-自分の端末で実行する。接続先 `hoge` は演習VMのホスト名（または置換用の表記）。DNSやhostsで名前解決できるようにするか、@の右側の `hoge` を管理者から指定された実際のVMのIPアドレスに置き換える。SSHはID（ユーザー名）・PW（パスワード）認証を使用する。公開鍵の作成・登録は不要。初回はホスト鍵の指紋を管理者の情報と照合する。
+次のSSH接続方法から自分のID・接続元に合うものを1つ選ぶ。接続先 `hoge` は演習VMのホスト名（または置換用の表記）。DNSやhostsで名前解決できるようにするか、@の右側の `hoge` を管理者から指定された実際のVMのIPアドレスに置き換える。SSHはID（ユーザー名）・PW（パスワード）認証を使用する。公開鍵の作成・登録は不要。初回はホスト鍵の指紋を管理者の情報と照合する。
+
+**【PC】（同じVM内から接続する例を含む）**
 
 ```bash
 ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab01@hoge
 ```
 
-lab02の参加者は次を実行する。
+lab02の参加者は次を実行する（lab01の接続コマンドは実行しない）。
+
+**【PC】（同じVM内から接続する例を含む）**
 
 ```bash
 ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@hoge
@@ -114,9 +131,27 @@ ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@hoge
 | SSH ID | lab01 | lab02 |
 | SSH PW | hoge | hoge |
 
-共通パスワードは閉域の使い捨て演習環境専用。他の参加者のアカウントにはログインしないこと。参加者間の機密性は保証されないため、機密データを扱わない。
+共通パスワードは閉域の使い捨て演習環境専用。機密データを扱わない。
 
-以後、特記しない限りSSH先のホスト側シェルで実行する。
+同じVM上からまだSSHログインしていない場合は、上の接続コマンドの代わりに次のどちらかを使える（接続先の名前解決が不要）。すでにログイン済みなら次の確認へ進む。
+
+**【PC】（同じVM内から接続する例を含む）**
+
+```bash
+# lab01の参加者
+ssh lab01@localhost
+```
+
+**【PC】（同じVM内から接続する例を含む）**
+
+```bash
+# lab02の参加者
+ssh lab02@localhost
+```
+
+上の接続方法のうち1つだけを実行する。以後、特記しない限りSSH先のホスト側シェルで実行する。
+
+**【VM・演習ユーザー】**
 
 ```bash
 whoami
@@ -128,29 +163,41 @@ podman info --format '{{.Store.GraphRoot}}'
 podman images
 ```
 
-想定結果：Rootlessの値は `true`。ストレージは通常 `$HOME/.local/share/containers/storage`。一覧に `localhost/podman-lab/base:1` が存在する。なければ管理者に確認する。
+想定結果：Rootlessの値は `true`。ストレージは通常 `~/.local/share/containers/storage`。一覧に `localhost/podman-lab/base:1` が存在する。なければ管理者に確認する。
 
-### 2.2 演習用変数の設定
+### 2.2 作業ディレクトリの作成とポートの確認
+
+**【VM・演習ユーザー】**
 
 ```bash
-export IMAGE=localhost/podman-lab/base:1
-export PORT=$((18080 + 10#$(id -un | sed 's/^lab//')))
-export WORK="$HOME/podman-lab-work"
-mkdir -p "$WORK"
-cd "$WORK"
-printf 'IMAGE=%s\nPORT=%s\nWORK=%s\n' "$IMAGE" "$PORT" "$WORK"
-podman image exists "$IMAGE" && echo 'Image OK'
+mkdir -p ~/podman-lab-work
+cd ~/podman-lab-work
+pwd
+podman images
 ```
 
-| ユーザー | PORT |
-|---|---:|
-| lab01 | 18081 |
-| lab02 | 18082 |
-| lab10 | 18090 |
+lab01の作業ディレクトリは `/home/lab01/podman-lab-work`、lab02は `/home/lab02/podman-lab-work`。どちらも `~/podman-lab-work` と入力できる。コンテナイメージ名は全員 `localhost/podman-lab/base:1` を直接指定する。
 
-この設定は `lab01`〜`lab10` 用。SSH再接続後は変数設定をやり直す。新しい端末では変数が引き継がれない。
+Webサーバーの演習では次の割当を使用する。
+
+| ユーザー | ホスト側ポート | コンテナ側ポート |
+|---|---:|---:|
+| lab01 | 18081 | 8080 |
+| lab02 | 18082 | 8080 |
+| lab03 | 18083 | 8080 |
+| lab04 | 18084 | 8080 |
+| lab05 | 18085 | 8080 |
+| lab06 | 18086 | 8080 |
+| lab07 | 18087 | 8080 |
+| lab08 | 18088 | 8080 |
+| lab09 | 18089 | 8080 |
+| lab10 | 18090 | 8080 |
+
+**lab01とlab02で入力が異なる箇所は両方のコマンドを掲載する。自分のユーザーのブロックだけを実行する。** lab03〜lab10の場合はlab01の例のホスト側ポート18081を上表の自分の番号に置き換え、SSHのユーザー名と表示用のユーザー名も自分のIDに変更する。コンテナ側の8080は全員共通。SSH再接続後も変数の再設定は不要。
 
 ### 2.3 ヘルプの参照方法
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman --help
@@ -167,8 +214,10 @@ podman network --help
 
 ### 3.1 最初のコンテナ
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run --rm --pull=never "$IMAGE" echo 'Hello Podman'
+podman run --rm --pull=never localhost/podman-lab/base:1 echo 'Hello Podman'
 ```
 
 想定結果：`Hello Podman`。
@@ -178,18 +227,22 @@ podman run --rm --pull=never "$IMAGE" echo 'Hello Podman'
 | `run` | コンテナを作成して起動 |
 | `--rm` | 終了後にコンテナを自動削除 |
 | `--pull=never` | ローカルイメージだけを使用 |
-| `"$IMAGE"` | 使用するイメージ |
+| `localhost/podman-lab/base:1` | 使用するイメージ |
 | `echo ...` | コンテナ内で実行するコマンド |
 
 `--pull=never` はイメージ取得を抑止するだけであり、コンテナ自体の通信を遮断する設定ではない。
 
 ### 3.2 コンテナ内のシェル
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run --rm -it --pull=never "$IMAGE" sh
+podman run --rm -it --pull=never localhost/podman-lab/base:1 sh
 ```
 
-以下は **コンテナ内** で入力する。
+次のブロックはコンテナ内で入力する。`exit` の実行後はVM上の演習ユーザーのシェルに戻る。
+
+**【コンテナ内】**
 
 ```sh
 id
@@ -204,15 +257,19 @@ exit
 
 ### 3.3 バックグラウンド起動
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run -d --pull=never --name demo "$IMAGE" sleep 3600
+podman run -d --pull=never --name demo localhost/podman-lab/base:1 sleep 3600
 podman ps
 podman ps -a
 podman exec demo echo 'running inside demo'
 podman exec -it demo sh
 ```
 
-コンテナ内で実行する。
+コンテナ内で実行する。`exit` でVM上に戻る。
+
+**【コンテナ内】**
 
 ```sh
 ps
@@ -222,6 +279,8 @@ exit
 `-d` はバックグラウンド起動、`--name` はコンテナ名、`exec` は既存の起動中コンテナで別コマンドを実行する。`sleep 3600` は演習中にコンテナを動かしておくためのメインプロセスである。
 
 ### 3.4 停止・再開・削除
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman stop demo
@@ -247,8 +306,10 @@ podman ps -a
 
 ### 3.5 createとstartを分けて実行する（任意）
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman create --pull=never --name created-demo "$IMAGE" sleep 3600
+podman create --pull=never --name created-demo localhost/podman-lab/base:1 sleep 3600
 podman ps -a
 podman start created-demo
 podman ps
@@ -264,19 +325,23 @@ podman rm created-demo
 
 ### 4.1 イメージの調査
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman images
-podman image inspect "$IMAGE"
-podman image inspect --format '{{.Id}}' "$IMAGE"
-podman history "$IMAGE"
+podman image inspect localhost/podman-lab/base:1
+podman image inspect --format '{{.Id}}' localhost/podman-lab/base:1
+podman history localhost/podman-lab/base:1
 ```
 
 イメージ名の `localhost/podman-lab/base:1` は、レジストリ相当の部分、リポジトリ名、タグから構成される。タグは可変な名前であり、内容の一意な保証にはdigest等を利用する。今回の `localhost` タグはローカル管理用であり、ローカルレジストリサーバが起動しているという意味ではない。
 
 ### 4.2 タグの追加と削除
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman tag "$IMAGE" localhost/handson-copy:1
+podman tag localhost/podman-lab/base:1 localhost/handson-copy:1
 podman images
 podman image inspect --format '{{.Id}}' localhost/handson-copy:1
 podman rmi localhost/handson-copy:1
@@ -300,8 +365,10 @@ podman images
 
 ### 5.1 コンテナ内のファイルを作成
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run -d --pull=never --name writable "$IMAGE" sleep 3600
+podman run -d --pull=never --name writable localhost/podman-lab/base:1 sleep 3600
 podman exec writable sh -c 'echo hello > /tmp/handson-message'
 podman exec writable cat /tmp/handson-message
 podman diff writable
@@ -310,6 +377,8 @@ podman diff writable
 想定結果：`hello`。`diff` には追加・変更されたパスが表示される（A:追加、C:変更、D:削除）。
 
 ### 5.2 停止・再開
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman stop writable
@@ -321,10 +390,12 @@ podman exec writable cat /tmp/handson-message
 
 ### 5.3 削除・再作成
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman stop writable
 podman rm writable
-podman run --rm --pull=never "$IMAGE" cat /tmp/handson-message
+podman run --rm --pull=never localhost/podman-lab/base:1 cat /tmp/handson-message
 echo $?
 ```
 
@@ -344,11 +415,13 @@ echo $?
 
 ### 6.1 ボリューム作成・書き込み
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman volume create labdata
 podman volume ls
 podman volume inspect labdata
-podman run --rm --pull=never -v labdata:/data "$IMAGE" sh -c 'echo persistent > /data/message'
+podman run --rm --pull=never -v labdata:/data localhost/podman-lab/base:1 sh -c 'echo persistent > /data/message'
 podman ps -a
 ```
 
@@ -356,8 +429,10 @@ podman ps -a
 
 ### 6.2 別のコンテナから参照
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run --rm --pull=never -v labdata:/data:ro "$IMAGE" cat /data/message
+podman run --rm --pull=never -v labdata:/data:ro localhost/podman-lab/base:1 cat /data/message
 podman volume inspect --format '{{.Mountpoint}}' labdata
 ```
 
@@ -365,15 +440,19 @@ podman volume inspect --format '{{.Mountpoint}}' labdata
 
 ### 6.3 読み取り専用を確認
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run --rm --pull=never -v labdata:/data:ro "$IMAGE" sh -c 'echo changed > /data/message'
+podman run --rm --pull=never -v labdata:/data:ro localhost/podman-lab/base:1 sh -c 'echo changed > /data/message'
 echo $?
-podman run --rm --pull=never -v labdata:/data:ro "$IMAGE" cat /data/message
+podman run --rm --pull=never -v labdata:/data:ro localhost/podman-lab/base:1 cat /data/message
 ```
 
 書き込みが失敗し、元の `persistent` が残れば成功。
 
 ### 6.4 ボリュームの削除
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman volume rm labdata
@@ -394,19 +473,33 @@ podman volume ls
 
 ### 7.1 ホスト側ファイルの準備
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-mkdir -p "$WORK/web"
-printf 'Hello from %s\n' "$(id -un)" > "$WORK/web/index.html"
-cat "$WORK/web/index.html"
-ls -Zd "$WORK/web"
+mkdir -p ~/podman-lab-work/web
+echo 'Hello from lab01' > ~/podman-lab-work/web/index.html
+cat ~/podman-lab-work/web/index.html
+ls -Zd ~/podman-lab-work/web
+getenforce
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+mkdir -p ~/podman-lab-work/web
+echo 'Hello from lab02' > ~/podman-lab-work/web/index.html
+cat ~/podman-lab-work/web/index.html
+ls -Zd ~/podman-lab-work/web
 getenforce
 ```
 
 ### 7.2 コンテナにマウント
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run --rm --pull=never -v "$WORK/web:/data:ro,Z" "$IMAGE" cat /data/index.html
-ls -Zd "$WORK/web"
+podman run --rm --pull=never -v ~/podman-lab-work/web:/data:ro,Z localhost/podman-lab/base:1 cat /data/index.html
+ls -Zd ~/podman-lab-work/web
 ```
 
 想定結果（lab01）：`Hello from lab01`。SELinux有効時はディレクトリのコンテナ用ラベルが確認できる。
@@ -419,9 +512,18 @@ ls -Zd "$WORK/web"
 
 ### 7.3 ホスト側変更の反映
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-printf 'Updated by %s\n' "$(id -un)" > "$WORK/web/index.html"
-podman run --rm --pull=never -v "$WORK/web:/data:ro,Z" "$IMAGE" cat /data/index.html
+echo 'Updated by lab01' > ~/podman-lab-work/web/index.html
+podman run --rm --pull=never -v ~/podman-lab-work/web:/data:ro,Z localhost/podman-lab/base:1 cat /data/index.html
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+echo 'Updated by lab02' > ~/podman-lab-work/web/index.html
+podman run --rm --pull=never -v ~/podman-lab-work/web:/data:ro,Z localhost/podman-lab/base:1 cat /data/index.html
 ```
 
 想定結果：`Updated by lab01`（ユーザー名は異なる）。ファイルのコピーではなくホストの実ファイルを参照している。
@@ -430,10 +532,12 @@ podman run --rm --pull=never -v "$WORK/web:/data:ro,Z" "$IMAGE" cat /data/index.
 
 Web用ディレクトリとは分けて実施する。
 
+**【VM・演習ユーザー】**
+
 ```bash
-mkdir -p "$WORK/binddata"
-podman run --rm --pull=never -v "$WORK/binddata:/data:Z" "$IMAGE" sh -c 'echo written-in-container > /data/message'
-cat "$WORK/binddata/message"
+mkdir -p ~/podman-lab-work/binddata
+podman run --rm --pull=never -v ~/podman-lab-work/binddata:/data:Z localhost/podman-lab/base:1 sh -c 'echo written-in-container > /data/message'
+cat ~/podman-lab-work/binddata/message
 ```
 
 想定結果：`written-in-container`。コンテナを削除してもホスト側のファイルは残る。
@@ -449,15 +553,30 @@ curl (VM内) --> 127.0.0.1:18081 --> web:8080 --> /www/index.html
 
 ### 8.1 Webコンテナの起動
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-printf 'Hello from %s\n' "$(id -un)" > "$WORK/web/index.html"
+echo 'Hello from lab01' > ~/podman-lab-work/web/index.html
 podman run -d --pull=never --name web \
-  -p "127.0.0.1:$PORT:8080" \
-  -v "$WORK/web:/www:ro,Z" \
-  "$IMAGE" httpd -f -p 8080 -h /www
+  -p "127.0.0.1:18081:8080" \
+  -v ~/podman-lab-work/web:/www:ro,Z \
+  localhost/podman-lab/base:1 httpd -f -p 8080 -h /www
 podman ps
 podman port web
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+echo 'Hello from lab02' > ~/podman-lab-work/web/index.html
+podman run -d --pull=never --name web \
+  -p "127.0.0.1:18082:8080" \
+  -v ~/podman-lab-work/web:/www:ro,Z \
+  localhost/podman-lab/base:1 httpd -f -p 8080 -h /www
+podman ps
+podman port web
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 ```
 
 `httpd` はBusyBoxのHTTPサーバー。`-f` はフォアグラウンド動作（Podmanがコンテナをバックグラウンド実行）、`-p 8080` は待受ポート、`-h /www` は公開ディレクトリ。`-p` のホスト側指定は `IP:ホストポート:コンテナポート`。
@@ -473,13 +592,27 @@ lab02は18082。`127.0.0.1` はVMのループバックであり、参加者のPC
 
 ### 8.2 HTMLの変更
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-cat > "$WORK/web/index.html" <<'HTML'
+cat > ~/podman-lab-work/web/index.html <<'HTML'
 <!doctype html>
 <html lang="en"><head><title>Podman lab</title></head>
 <body><h1>Podman Web Server</h1></body></html>
 HTML
-curl "http://127.0.0.1:$PORT/"
+curl "http://127.0.0.1:18081/"
+podman logs web
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+cat > ~/podman-lab-work/web/index.html <<'HTML'
+<!doctype html>
+<html lang="en"><head><title>Podman lab</title></head>
+<body><h1>Podman Web Server</h1></body></html>
+HTML
+curl "http://127.0.0.1:18082/"
 podman logs web
 ```
 
@@ -487,15 +620,25 @@ podman logs web
 
 ### 8.3 参加者のPCからブラウザで確認（任意）
 
-PCの別端末で、lab01の例：
+PCの別端末で、自分のユーザーに対応するブロックを1つ実行する。
+
+**【PC・別端末】 lab01の場合**
 
 ```bash
 ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -N -L 127.0.0.1:28081:127.0.0.1:18081 lab01@hoge
 ```
 
-ブラウザで `http://127.0.0.1:28081/` を開く。lab02ならVM側ポートを18082に変更する。SSHサーバーが転送を許可する場合のみ利用できる。終了は Ctrl+C。
+**【PC・別端末】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -N -L 127.0.0.1:28082:127.0.0.1:18082 lab02@hoge
+```
+
+ブラウザでlab01は `http://127.0.0.1:28081/`、lab02は `http://127.0.0.1:28082/` を開く。lab03〜lab10はPC側ポート28083〜28090を使用し、VM側ポートとSSHユーザー名も自分の割当に変更する。SSHサーバーが転送を許可する場合のみ利用できる。終了は Ctrl+C。
 
 ### 8.4 後片付け
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman stop web
@@ -508,9 +651,11 @@ podman rm web
 
 ### 9.1 ビルド用ディレクトリ
 
+**【VM・演習ユーザー】**
+
 ```bash
-mkdir -p "$WORK/build"
-cd "$WORK/build"
+mkdir -p ~/podman-lab-work/build
+cd ~/podman-lab-work/build
 cat > index.html <<'HTML'
 <!doctype html>
 <html lang="en"><head><title>Custom image</title></head>
@@ -538,26 +683,54 @@ cat Containerfile
 
 ### 9.2 ビルド・起動
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
 podman build --pull=never --network=none -t localhost/my-web:1 .
 podman images
 podman history localhost/my-web:1
-podman run -d --pull=never --name built-web -p "127.0.0.1:$PORT:8080" localhost/my-web:1
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+podman run -d --pull=never --name built-web -p "127.0.0.1:18081:8080" localhost/my-web:1
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman build --pull=never --network=none -t localhost/my-web:1 .
+podman images
+podman history localhost/my-web:1
+podman run -d --pull=never --name built-web -p "127.0.0.1:18082:8080" localhost/my-web:1
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 ```
 
 想定結果：`Built with Podman` を含むHTML。`--network=none` はビルド時のRUN命令のネットワークを無効化する。今回はビルドコンテキストもローカルであり、外部資材を必要としない。
 
 ### 9.3 ファイル変更と再ビルド
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
 printf '<h1>Version 2</h1>\n' > index.html
-curl "http://127.0.0.1:$PORT/"
+curl "http://127.0.0.1:18081/"
 podman build --pull=never --network=none -t localhost/my-web:2 .
 podman stop built-web
 podman rm built-web
-podman run -d --pull=never --name built-web -p "127.0.0.1:$PORT:8080" localhost/my-web:2
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+podman run -d --pull=never --name built-web -p "127.0.0.1:18081:8080" localhost/my-web:2
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+podman stop built-web
+podman rm built-web
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+printf '<h1>Version 2</h1>\n' > index.html
+curl "http://127.0.0.1:18082/"
+podman build --pull=never --network=none -t localhost/my-web:2 .
+podman stop built-web
+podman rm built-web
+podman run -d --pull=never --name built-web -p "127.0.0.1:18082:8080" localhost/my-web:2
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 podman stop built-web
 podman rm built-web
 ```
@@ -579,6 +752,8 @@ labnet（ユーザー定義ネットワーク）
 
 ### 10.1 ネットワークの作成
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman network ls
 podman network create labnet
@@ -590,9 +765,11 @@ DNSが有効なネットワークではコンテナ名を利用した名前解�
 
 ### 10.2 サーバーとクライアントの作成
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman run -d --pull=never --network labnet --name net-web localhost/my-web:1
-podman run -d --pull=never --network labnet --name net-client "$IMAGE" sleep 3600
+podman run -d --pull=never --network labnet --name net-client localhost/podman-lab/base:1 sleep 3600
 podman ps
 podman exec net-client wget -qO- http://net-web:8080/
 ```
@@ -601,29 +778,41 @@ podman exec net-client wget -qO- http://net-web:8080/
 
 名前解決が使えない場合は、まずネットワーク設定を確認し、次のIP指定で疎通を試す。
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman network inspect labnet
 podman inspect --format '{{json .NetworkSettings.Networks}}' net-web
-NET_IP=$(podman inspect --format '{{(index .NetworkSettings.Networks "labnet").IPAddress}}' net-web)
-printf 'NET_IP=%s\n' "$NET_IP"
-podman exec net-client wget -qO- "http://$NET_IP:8080/"
+podman inspect --format '{{(index .NetworkSettings.Networks "labnet").IPAddress}}' net-web
+```
+
+出力が `10.89.0.2` だった場合の例。実際に表示されたIPを下記の `10.89.0.2` の部分に入力する。
+
+**【VM・演習ユーザー】**
+
+```bash
+podman exec net-client wget -qO- http://10.89.0.2:8080/
 ```
 
 IP指定だけ成功する場合はDNS機能の問題が疑われる。管理者にNetavark/Aardvark DNSなどの環境を確認してもらう。
 
 ### 10.3 ネットワークから切断・再接続
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman network disconnect labnet net-client
-podman exec net-client wget -T 3 -qO- "http://$NET_IP:8080/"
+podman exec net-client wget -T 3 -qO- http://net-web:8080/
 echo $?
 podman network connect labnet net-client
-podman exec net-client wget -T 3 -qO- "http://$NET_IP:8080/"
+podman exec net-client wget -T 3 -qO- http://net-web:8080/
 ```
 
-切断時は接続失敗（想定）、再接続後はHTMLが取得できる。ネットワーク構成によって切断・再接続の挙動が異なる場合は `podman inspect net-client` を確認する。
+切断時は接続失敗（想定）、再接続後はHTMLが取得できる。DNSが使えない環境では、上の手順で確認した実際のIPアドレスを `net-web` の代わりに指定する。ネットワーク構成によって切断・再接続の挙動が異なる場合は `podman inspect net-client` を確認する。
 
 ### 10.4 後片付け
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman stop net-client net-web
@@ -641,15 +830,24 @@ labpod（同じネットワークnamespace）
 | pod-client --> 127.0.0.1:8080 --> pod-web |
 +-------------------------------------------+
         |
-ホスト:127.0.0.1:$PORT → Pod:8080
+ホスト:127.0.0.1:18081 → Pod:8080
 ```
 
 PodmanのPodは通常、インフラコンテナを利用して共有namespaceを維持する。Podman 4.4以降の公式マニュアルでは、既定で外部取得不要のローカルinfraイメージを作成する仕様となっている。今回はこの既定動作を使用する。バージョンや環境設定によって異なる場合があるため、管理者が事前に閉域環境で確認する。
 
 ### 11.1 Pod作成
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-podman pod create --name labpod -p "127.0.0.1:$PORT:8080"
+podman pod create --name labpod -p "127.0.0.1:18081:8080"
+podman pod ps
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman pod create --name labpod -p "127.0.0.1:18082:8080"
 podman pod ps
 ```
 
@@ -657,19 +855,35 @@ podman pod ps
 
 ### 11.2 Pod内のコンテナ作成
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
 podman run -d --pull=never --pod labpod --name pod-web localhost/my-web:1
-podman run -d --pull=never --pod labpod --name pod-client "$IMAGE" sleep 3600
+podman run -d --pull=never --pod labpod --name pod-client localhost/podman-lab/base:1 sleep 3600
 podman pod ps
 podman ps --pod
 podman exec pod-client wget -qO- http://127.0.0.1:8080/
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+podman pod inspect labpod
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman run -d --pull=never --pod labpod --name pod-web localhost/my-web:1
+podman run -d --pull=never --pod labpod --name pod-client localhost/podman-lab/base:1 sleep 3600
+podman pod ps
+podman ps --pod
+podman exec pod-client wget -qO- http://127.0.0.1:8080/
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 podman pod inspect labpod
 ```
 
 想定結果：両方から `Built with Podman` を含むHTMLが取得できる。独立したコンテナでは一般に別のコンテナのlocalhostは参照できないが、Pod内では共有ネットワークnamespaceにより参照できる。
 
 ### 11.3 Pod単位の操作
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman pod stop labpod
@@ -688,8 +902,10 @@ Podを削除すると所属コンテナも削除される。名前付きボリ�
 
 ### 12.1 アーカイブへ保存
 
+**【VM・演習ユーザー】**
+
 ```bash
-cd "$WORK"
+cd ~/podman-lab-work
 podman save --format docker-archive -o my-web.tar localhost/my-web:1
 ls -lh my-web.tar
 sha256sum my-web.tar > my-web.tar.sha256
@@ -700,10 +916,12 @@ sha256sum -c my-web.tar.sha256
 
 ### 12.2 イメージの削除と復元
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman rmi localhost/my-web:1
 podman images
-podman load -i "$WORK/my-web.tar"
+podman load -i ~/podman-lab-work/my-web.tar
 podman images
 podman run --rm --pull=never localhost/my-web:1 cat /www/index.html
 ```
@@ -721,14 +939,16 @@ podman run --rm --pull=never localhost/my-web:1 cat /www/index.html
 
 ### 12.4 ボリュームのバックアップ（任意）
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman volume create backupdata
-podman run --rm --pull=never -v backupdata:/data "$IMAGE" sh -c 'echo backup-test > /data/message'
-podman run --rm --pull=never -v backupdata:/data:ro "$IMAGE" tar -C /data -cf - . > "$WORK/volume.tar"
-ls -lh "$WORK/volume.tar"
+podman run --rm --pull=never -v backupdata:/data localhost/podman-lab/base:1 sh -c 'echo backup-test > /data/message'
+podman run --rm --pull=never -v backupdata:/data:ro localhost/podman-lab/base:1 tar -C /data -cf - . > ~/podman-lab-work/volume.tar
+ls -lh ~/podman-lab-work/volume.tar
 podman volume create restoreddata
-podman run --rm -i --pull=never -v restoreddata:/data "$IMAGE" tar -C /data -xf - < "$WORK/volume.tar"
-podman run --rm --pull=never -v restoreddata:/data:ro "$IMAGE" cat /data/message
+podman run --rm -i --pull=never -v restoreddata:/data localhost/podman-lab/base:1 tar -C /data -xf - < ~/podman-lab-work/volume.tar
+podman run --rm --pull=never -v restoreddata:/data:ro localhost/podman-lab/base:1 cat /data/message
 podman volume rm backupdata restoreddata
 ```
 
@@ -740,8 +960,10 @@ podman volume rm backupdata restoreddata
 
 ### 13.1 意図的に異常終了させる
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run --pull=never --name failed "$IMAGE" sh -c 'echo "configuration error" >&2; exit 1'
+podman run --pull=never --name failed localhost/podman-lab/base:1 sh -c 'echo "configuration error" >&2; exit 1'
 echo $?
 podman ps
 podman ps -a
@@ -752,9 +974,11 @@ podman inspect failed
 
 想定結果：終了コード `1`、ログ `configuration error`、状態 `exited 1`。コンテナが起動し続けないときは、まず `ps -a` と `logs` を確認する。
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman rm failed
-podman run --rm --pull=never "$IMAGE" sh -c 'echo "configuration OK"; exit 0'
+podman run --rm --pull=never localhost/podman-lab/base:1 sh -c 'echo "configuration OK"; exit 0'
 echo $?
 ```
 
@@ -762,38 +986,69 @@ echo $?
 
 自分の割当ポートだけを使う。別の参加者のポートを利用しない。
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-podman run -d --pull=never --name port-a -p "127.0.0.1:$PORT:8080" localhost/my-web:1
-podman run -d --pull=never --name port-b -p "127.0.0.1:$PORT:8080" localhost/my-web:1
+podman run -d --pull=never --name port-a -p "127.0.0.1:18081:8080" localhost/my-web:1
+podman run -d --pull=never --name port-b -p "127.0.0.1:18081:8080" localhost/my-web:1
 echo $?
 podman ps -a
 podman port port-a
 ss -lnt
-curl "http://127.0.0.1:$PORT/"
+curl "http://127.0.0.1:18081/"
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman run -d --pull=never --name port-a -p "127.0.0.1:18082:8080" localhost/my-web:1
+podman run -d --pull=never --name port-b -p "127.0.0.1:18082:8080" localhost/my-web:1
+echo $?
+podman ps -a
+podman port port-a
+ss -lnt
+curl "http://127.0.0.1:18082/"
 ```
 
 2個目の起動は通常、ポート使用中のエラーになる。`port-b` の作成状態は環境により異なる。
+
+**【VM・演習ユーザー】 lab01の場合**
 
 ```bash
 # 失敗したコンテナが作成されていれば削除
 if podman container exists port-b; then podman rm -f port-b; fi
 podman stop port-a
 podman rm port-a
-podman run -d --pull=never --name port-b -p "127.0.0.1:$PORT:8080" localhost/my-web:1
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+podman run -d --pull=never --name port-b -p "127.0.0.1:18081:8080" localhost/my-web:1
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+podman stop port-b
+podman rm port-b
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+# 失敗したコンテナが作成されていれば削除
+if podman container exists port-b; then podman rm -f port-b; fi
+podman stop port-a
+podman rm port-a
+podman run -d --pull=never --name port-b -p "127.0.0.1:18082:8080" localhost/my-web:1
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 podman stop port-b
 podman rm port-b
 ```
 
 ### 13.3 リソースとプロセスの調査
 
+**【VM・演習ユーザー】**
+
 ```bash
-podman run -d --pull=never --name resource-demo --memory=64m --cpus=0.5 "$IMAGE" sleep 3600
+podman run -d --pull=never --name resource-demo --memory=64m --cpus=0.5 localhost/podman-lab/base:1 sleep 3600
 podman stats --no-stream
 podman top resource-demo
 podman system df
 free -h
-df -h "$HOME"
+df -h ~
 podman stop resource-demo
 podman rm resource-demo
 ```
@@ -823,9 +1078,9 @@ podman ps -a で状態確認
 | image not known | `podman images` | イメージ名を確認。管理者に再ロードを依頼 |
 | name already in use | `podman ps -a` | 既存コンテナを確認し、不要なら削除 |
 | address already in use | `ss -lnt`、`podman port -a` | 自分の割当ポートを使用し競合を解消 |
-| permission denied | `id`、`ls -ldZ "$WORK"` | 所有権・パーミッション・SELinuxラベル確認 |
-| no space left on device | `df -h "$HOME"`、`podman system df` | 不要な自分の資材のみ整理。管理者に連絡 |
-| rootless関連エラー | `podman info`、`echo "$XDG_RUNTIME_DIR"` | SSHで直接ログインして確認。管理者に相談 |
+| permission denied | `id`、`ls -ldZ ~/podman-lab-work` | 所有権・パーミッション・SELinuxラベル確認 |
+| no space left on device | `df -h ~`、`podman system df` | 不要な自分の資材のみ整理。管理者に連絡 |
+| rootless関連エラー | `podman info`、`loginctl session-status` | SSHで直接ログインして確認。管理者に相談 |
 
 SELinux無効化、無差別な `chmod 777`、sudoによる回避、他人のプロセス停止は行わない。
 
@@ -843,51 +1098,99 @@ SELinux無効化、無差別な `chmod 777`、sudoによる回避、他人のプ
 | コンテナ名 | final-web |
 | ボリューム名 | finaldata |
 | コンテナ側ポート | 8080 |
-| ホスト側ポート | 自分のPORT変数の値、127.0.0.1のみ |
+| ホスト側ポート | 第2章の自分の割当ポート、127.0.0.1のみ |
 | 公開ファイル | /www/index.html |
 | 表示内容 | `Final lab: lab01`（自分のユーザー名） |
 | データ保持 | コンテナを削除して作り直しても同じ内容を返す |
 
 ### 14.2 解答例：データ準備
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
 podman volume create finaldata
-podman run --rm --pull=never -v finaldata:/www "$IMAGE" \
-  sh -c 'printf "Final lab: %s\n" "$1" > /www/index.html' sh "$(id -un)"
-podman run --rm --pull=never -v finaldata:/www:ro "$IMAGE" cat /www/index.html
+podman run --rm --pull=never -v finaldata:/www localhost/podman-lab/base:1 \
+  sh -c 'echo "Final lab: lab01" > /www/index.html'
+podman run --rm --pull=never -v finaldata:/www:ro localhost/podman-lab/base:1 cat /www/index.html
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman volume create finaldata
+podman run --rm --pull=never -v finaldata:/www localhost/podman-lab/base:1 \
+  sh -c 'echo "Final lab: lab02" > /www/index.html'
+podman run --rm --pull=never -v finaldata:/www:ro localhost/podman-lab/base:1 cat /www/index.html
 ```
 
 ### 14.3 解答例：Web起動
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
 podman run -d --pull=never --name final-web \
-  -p "127.0.0.1:$PORT:8080" -v finaldata:/www:ro \
-  "$IMAGE" httpd -f -p 8080 -h /www
+  -p "127.0.0.1:18081:8080" -v finaldata:/www:ro \
+  localhost/podman-lab/base:1 httpd -f -p 8080 -h /www
 podman ps
 podman port final-web
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman run -d --pull=never --name final-web \
+  -p "127.0.0.1:18082:8080" -v finaldata:/www:ro \
+  localhost/podman-lab/base:1 httpd -f -p 8080 -h /www
+podman ps
+podman port final-web
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 ```
 
 ### 14.4 解答例：データ永続化の検証
+
+**【VM・演習ユーザー】 lab01の場合**
 
 ```bash
 podman stop final-web
 podman rm final-web
 podman volume ls
 podman run -d --pull=never --name final-web \
-  -p "127.0.0.1:$PORT:8080" -v finaldata:/www:ro \
-  "$IMAGE" httpd -f -p 8080 -h /www
-curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:$PORT/"
+  -p "127.0.0.1:18081:8080" -v finaldata:/www:ro \
+  localhost/podman-lab/base:1 httpd -f -p 8080 -h /www
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18081/"
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman stop final-web
+podman rm final-web
+podman volume ls
+podman run -d --pull=never --name final-web \
+  -p "127.0.0.1:18082:8080" -v finaldata:/www:ro \
+  localhost/podman-lab/base:1 httpd -f -p 8080 -h /www
+curl --retry 5 --retry-connrefused --max-time 3 "http://127.0.0.1:18082/"
 ```
 
 想定結果（lab01）：`Final lab: lab01`。別ユーザーも同じ名前でWebコンテナを起動して同時に確認する。lab02では `Final lab: lab02` となる。名前付きボリュームは各自のストレージに存在するため内容は混ざらない。
 
 ### 14.5 追加課題：表示内容を変更
 
+**【VM・演習ユーザー】 lab01の場合**
+
 ```bash
-podman run --rm --pull=never -v finaldata:/www "$IMAGE" \
-  sh -c 'printf "Updated final lab: %s\n" "$1" > /www/index.html' sh "$(id -un)"
-curl "http://127.0.0.1:$PORT/"
+podman run --rm --pull=never -v finaldata:/www localhost/podman-lab/base:1 \
+  sh -c 'echo "Updated final lab: lab01" > /www/index.html'
+curl "http://127.0.0.1:18081/"
+```
+
+**【VM・演習ユーザー】 lab02の場合（上のブロックは実行しない）**
+
+```bash
+podman run --rm --pull=never -v finaldata:/www localhost/podman-lab/base:1 \
+  sh -c 'echo "Updated final lab: lab02" > /www/index.html'
+curl "http://127.0.0.1:18082/"
 ```
 
 Webコンテナを再作成せずに表示が変わる。Web側は読み取り専用でも、別の書き込み可能なマウントを持つコンテナから更新できる。
@@ -900,6 +1203,8 @@ Webコンテナを再作成せずに表示が変わる。Web側は読み取り�
 - [ ] 自分の表示内容と相手の表示内容が異なることを確認した。
 - [ ] ボリュームを削除すると保存データも失われることを理解した。
 
+**【VM・演習ユーザー】**
+
 ```bash
 podman stop final-web
 podman rm final-web
@@ -909,6 +1214,8 @@ podman volume rm finaldata
 ## 第15章 後片付けと環境初期化
 
 ### 15.1 残存資材の確認
+
+**【VM・演習ユーザー】**
 
 ```bash
 podman ps -a
@@ -920,6 +1227,8 @@ podman system df
 ```
 
 正常に順番どおり進めた場合、基本的には配布イメージ、作成したWebイメージ、既定ネットワーク、作業ディレクトリなどが残る。途中で中断した場合は残存コンテナ等を確認する。
+
+**【VM・演習ユーザー】**
 
 ```bash
 # 今回作成したイメージだけを削除（利用中のコンテナがないことを確認）
@@ -933,18 +1242,39 @@ podman images
 
 **注意：次のスクリプトは自分のPodmanの全データ（今回の教材以外も含む）と `~/podman-lab-work` を削除する。** 必要な成果物は先に別ディレクトリ等へ退避する。共有VMのrootでは実行しない。
 
+**【VM・演習ユーザー】**
+
 ```bash
+cd ~
 /opt/podman-lab/lab.sh reset --yes
 podman images
 podman ps -a
 podman volume ls
 ```
 
-配布イメージが再ロードされる。初期化後に再演習する場合は第2章の変数設定と作業ディレクトリ作成から行う。通常の終了時は全初期化は不要。
+配布イメージが再ロードされる。初期化後に再演習する場合は第2章の作業ディレクトリ作成から行う。通常の終了時は全初期化は不要。
+
+**【VM・演習ユーザー】（SSH接続を終了する）**
 
 ```bash
 exit
 ```
+
+### 15.3 全参加者の削除（管理者専用・演習終了後）
+
+参加者は実行しない。全員分のコンテナ、データ、アカウントを削除する。管理者は元の構築ディレクトリで次を実行する。元の `assets/` は保持される。
+
+**【管理者】**
+
+```bash
+sudo bash lab.sh reset-all --yes
+```
+
+詳細はREADMEの管理者向け手順を参照する。参加者が自分だけを初期化する場合は15.2のコマンドを使用する。
+
+### 15.4 参加者間の分離の注意点
+
+SSHログイン後のシェルはホストの非特権ユーザー環境であり、コンテナの中ではない。`podman exec -it <コンテナ名> sh` や `podman run -it` でコンテナ内部に入る。参加者間のデータ分離と完全隔離は別であり、カーネル・ディスク・ホストの通信経路は共有する。特権モード、ホスト名前空間、他者と共有する書き込みマウントを使わない。単独コンテナで通信不要の場合は `--network=none` を使用できるが、ネットワーク演習では使用しない。
 
 ## 付録A コマンド早見表
 
@@ -1040,12 +1370,17 @@ exit
 
 参加者には管理コマンドを実行させない。簡易版の `lab.sh` と取得済み `assets/` を使用する。
 
-```bash
-# インターネット接続可能なRocky Linux 9（対象VMと同一アーキテクチャ）
-sudo bash lab.sh prepare all
-# 上記で取得したディレクトリを承認済み経路で閉域VMへ搬入する。
+**【管理者・インターネット接続可能な準備用Rocky Linux 9】**
 
-# 閉域VMで実行
+```bash
+sudo bash lab.sh prepare all
+```
+
+資材を承認済みの経路で閉域VMへ搬入する。
+
+**【管理者・閉域Sandbox VM／搬入先ディレクトリ】**
+
+```bash
 sudo bash lab.sh setup 2
 sudo bash lab.sh verify 2
 ```
