@@ -1,10 +1,10 @@
-# Podman 演習環境（簡易版）
+# Podman 演習環境（簡易版・SSH ID/PW認証）
 
 Rocky Linux 9 VM 1台で、参加者ごとの Rootless Podman 環境を作る。初期値は2人、最大10人。参加者には sudo を付与しない。コンテナの中に Podman を入れる構成ではない。
 
 ## 構成・前提
 
-- lab01〜lab10：各自のホーム、Podmanストレージ、ボリュームを使用。
+- lab01〜lab10：各自のホーム、Podmanストレージ、ボリュームを使用。SSHはユーザー名・パスワード認証（公開鍵不要）。
 - ホスト公開ポートは lab01=18081、lab02=18082、…、lab10=18090。127.0.0.1 のみにバインドする演習。
 - 共通の配布イメージ：`localhost/podman-lab/base:1`（BusyBox）。各ユーザーのストレージにロードする。
 - Rocky Linux 9、systemd、cgroups v2、SELinux Enforcing推奨。ローカルのホームディレクトリを使う。
@@ -29,7 +29,7 @@ sudo bash lab.sh prepare all
 
 ## 2. 2人分の構築（閉域VM）
 
-管理者として、転送先のディレクトリで実行する。
+管理者として、転送先のディレクトリで実行する。SSH設定を変更するため、VMコンソールまたは既存の管理者セッションを維持する。新規・ロック済みの演習ユーザーのパスワードは対話入力する。
 
 ```bash
 sudo bash lab.sh setup 2
@@ -56,25 +56,61 @@ sudo dnf --disablerepo='*' \
 
 既存の管理対象外の `lab01` 等が存在すると停止する。前の詳細版で作成済みのアカウントは管理マーカーのUIDが一致すれば再利用するが、旧イメージタグが同一の場合は既存イメージを使用する。新規VMでの検証を推奨。人数を減らして再実行しても既存ユーザーは削除しない。
 
-## 3. ログイン準備
+## 3. SSHログイン（ID・PW認証）
 
-固定パスワード・秘密鍵は配布しない。SSHの認証は管理者が参加者ごとに用意する。公開鍵認証を推奨。例えば、参加者本人から受け取った公開鍵ファイル `lab01.pub` を管理者が検証し、以下を実行する（新規アカウント用。既存のauthorized_keysは上書きしない）。
+`setup 2` の実行中に `lab01` と `lab02` のパスワードをそれぞれ `passwd` で入力する。画面には入力文字が表示されない。十分に長く、参加者ごとに異なるパスワードを設定し、安全な経路で本人に通知する。固定パスワードはスクリプトや配布ファイルに含めない。既存の有効なパスワードは再構築時に維持する。
 
-```bash
-sudo install -d -m 700 -o lab01 -g lab01 /home/lab01/.ssh
-sudo test ! -e /home/lab01/.ssh/authorized_keys && \
-  sudo install -m 600 -o lab01 -g lab01 lab01.pub /home/lab01/.ssh/authorized_keys
-sudo restorecon -RF /home/lab01/.ssh
+スクリプトは `/etc/ssh/sshd_config.d/00-podman-lab.conf` を作成し、管理マーカーのある演習ユーザーだけに次の設定を適用する（2人の場合）。
+
+```text
+Match User lab01,lab02
+    AuthenticationMethods password
+    PasswordAuthentication yes
+    PubkeyAuthentication no
+    KbdInteractiveAuthentication no
+    PermitEmptyPasswords no
 ```
 
-lab02以降も同様。環境のSSH/PAM設定によりアカウントのロック状態等の調整が必要な場合は管理者が対応する。パスワード認証を組織が許可している場合は `sudo passwd lab01` で個別設定も可能（使い回し禁止）。SSHの許可元とfirewalldは組織のルールに合わせる。スクリプトはfirewalldやSSH認証設定を変更しない。
+`sshd -t` と `sshd -T -C` による構文・適用設定の検査を実施し、成功した場合は `sshd` をreloadする。失敗時は追加設定を復元する。一般の管理者やrootのSSH設定は変更しない。Rocky標準の `Include /etc/ssh/sshd_config.d/*.conf` が必要。既存のMatch、AllowUsers/DenyUsers、PAM等のポリシーによりログインが拒否される場合は管理者が確認する。接続元の制限やfirewalldは組織の規則に従い別途設定する。
+
+管理者がパスワードを変更・再設定する場合：
 
 ```bash
-ssh lab01@VM_IP
-# 参加者別にログインする。sudo podman は使わない。
+sudo passwd lab01
+sudo passwd lab02
+```
+
+参加者は自分の端末で `VM_IP` を実際のIPに置き換えて実行する。初回接続時はホスト鍵の指紋を管理者の情報と照合する。
+
+```bash
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab01@VM_IP
+# lab01のパスワードを入力（表示されない）
+```
+
+lab02の場合：
+
+```bash
+ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no lab02@VM_IP
+```
+
+ログイン後：
+
+```bash
+whoami
 podman info --format '{{.Host.Security.Rootless}}' # true
 podman images
 ```
+
+管理者が適用設定を確認する場合（addrは実際のクライアントIPに置き換える）：
+
+```bash
+sudo sshd -t
+sudo sshd -T -C user=lab01,host=localhost,addr=127.0.0.1 | grep -E '^(authenticationmethods|passwordauthentication|pubkeyauthentication|kbdinteractiveauthentication|permitemptypasswords) '
+sudo passwd -S lab01
+sudo journalctl -u sshd -n 30 --no-pager
+```
+
+`verify` はPodmanの検証であり、パスワードでのSSHログインそのものは参加者端末から実際に確認する。演習終了後、不要なアカウントは `sudo passwd -l lab01` 等でロックする（既存セッションは別途終了する）。
 
 ## 4. 演習（参加者向け）
 
@@ -204,7 +240,7 @@ sudo bash lab.sh setup 10
 sudo bash lab.sh verify 10
 ```
 
-新規ユーザーのSSH認証を準備する。CPU・メモリ・ディスク使用量を確認する。
+新規ユーザーのSSHパスワードを対話入力する。既存のパスワードは維持する。CPU・メモリ・ディスク使用量を確認する。
 
 ## 6. 注意・トラブルシューティング
 
@@ -213,4 +249,4 @@ sudo bash lab.sh verify 10
 - rootlessで失敗する場合は `grep '^lab01:' /etc/subuid /etc/subgid`、`loginctl user-status lab01`、`podman info`（本人）を確認。SELinuxを無効化しない。
 - ポート競合は管理者が `ss -lnt` で確認。ディスク容量は `df -h` と各自の `podman system df` で確認。ディスククォータは未実装。
 - `setup` ではsystemdユーザースライスへ制限を設定し、lingerを有効にするためログアウト後もプロセスが動作し得る。演習終了時は各自でコンテナを停止する。
-- スクリプトとREADMEの構文・対応関係は確認済みだが、Rocky Linux VM上の実行検証は未実施。まず2人で `verify` を実施し、SSHログイン・閉域通信・一方のreset後の他方のデータ保持も手動で確認してから拡張する。
+- スクリプトとREADMEの構文・対応関係は確認済みだが、Rocky Linux VM上の実行検証は未実施。まず2人で `verify` を実施し、ID・PWによるSSHログイン・閉域通信・一方のreset後の他方のデータ保持も手動で確認してから拡張する。

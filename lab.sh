@@ -14,6 +14,61 @@ as_user() {
     (cd /; runuser -u "$user" -- env HOME="/home/$user" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@")
 }
 
+
+# Enable password-only SSH for managed lab accounts, not other users.
+configure_lab_ssh() {
+    local conf=/etc/ssh/sshd_config.d/00-podman-lab.conf
+    local header='# Managed by podman-lab; password-only training accounts'
+    local u uid marker n setting users=() joined tmp backup effective ok=1
+    for ((n=1;n<=10;n++)); do
+        printf -v u 'lab%02d' "$n"
+        marker=/var/lib/podman-lab/$u.uid
+        [[ -f $marker ]] || continue
+        uid=$(id -u "$u") || fail "Missing managed user: $u"
+        [[ $uid != 0 && $(cat "$marker") == "$uid" ]] || fail "Invalid managed user: $u"
+        users+=("$u")
+    done
+    [[ ${#users[@]} -gt 0 ]] || fail 'No managed lab users'
+    joined=$(IFS=,; echo "${users[*]}")
+    install -d -m 0755 /etc/ssh/sshd_config.d
+    [[ ! -L $conf ]] || fail "Refusing symlink: $conf"
+    if [[ -e $conf ]]; then
+        [[ -f $conf && $(head -n 1 "$conf") == "$header" ]] || fail "Unmanaged SSH config: $conf"
+    fi
+    tmp=$(mktemp /etc/ssh/sshd_config.d/.podman-lab.XXXXXX)
+    backup=$(mktemp /etc/ssh/sshd_config.d/.podman-lab-backup.XXXXXX)
+    if [[ -f $conf ]]; then cp -p -- "$conf" "$backup"; fi
+    printf '%s\n' "$header" "Match User $joined" \
+        '    AuthenticationMethods password' \
+        '    PasswordAuthentication yes' \
+        '    PubkeyAuthentication no' \
+        '    KbdInteractiveAuthentication no' \
+        '    PermitEmptyPasswords no' > "$tmp"
+    chmod 0600 "$tmp"
+    mv -f -- "$tmp" "$conf"
+    if ! restorecon "$conf" || ! sshd -t; then ok=0; fi
+    if ((ok)); then
+        for u in "${users[@]}"; do
+            if ! effective=$(sshd -T -C "user=$u,host=localhost,addr=127.0.0.1"); then ok=0; break; fi
+            for setting in 'authenticationmethods password' 'passwordauthentication yes' 'pubkeyauthentication no' 'kbdinteractiveauthentication no' 'permitemptypasswords no'; do
+                if ! grep -Fxq "$setting" <<< "$effective"; then
+                    echo "SSH setting not effective for $u: $setting" >&2
+                    ok=0; break 2
+                fi
+            done
+        done
+    fi
+    if ((ok)) && systemctl reload sshd; then
+        rm -f -- "$backup"
+        echo "Password-only SSH configured: $joined"
+    else
+        if [[ -s $backup ]]; then mv -f -- "$backup" "$conf"; restorecon "$conf" || true
+        else rm -f -- "$conf" "$backup"; fi
+        systemctl reload sshd || true
+        fail 'SSH configuration failed; previous configuration restored. Check Include/Match and local policy.'
+    fi
+}
+
 case ${1:-help} in
 prepare)
     root_only; rocky9
@@ -42,7 +97,7 @@ setup|verify)
         if [[ -f $BASE/assets/rpms/SHA256SUMS ]] && ! command -v podman >/dev/null; then
             (cd "$BASE/assets/rpms"; sha256sum -c SHA256SUMS; dnf --disablerepo='*' --setopt=localpkg_gpgcheck=1 install -y ./*.rpm)
         fi
-        for cmd in podman newuidmap newgidmap curl loginctl runuser sshd restorecon flock; do
+        for cmd in podman newuidmap newgidmap curl loginctl runuser sshd restorecon flock passwd; do
             command -v "$cmd" >/dev/null || fail "Missing $cmd; install dependencies first"
         done
         [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || fail 'cgroups v2 required'
@@ -66,6 +121,18 @@ setup|verify)
             [[ $(getent passwd "$user" | cut -d: -f6) == /home/$user ]] || fail "Unexpected home: $user"
             if id -nG "$user" | tr ' ' '\n' | grep -Eq '^(wheel|sudo|docker)$'; then fail "Privileged account: $user"; fi
             chmod 0700 "/home/$user"
+            # Never store or print passwords; keep already configured passwords.
+            state=$(passwd -S "$user" | awk '{print $2}')
+            case $state in
+                P|PS) echo "$user: existing password retained" ;;
+                *)
+                    [[ -t 0 ]] || fail "Interactive terminal required to set password for $user"
+                    echo "Set an individual SSH password for $user"
+                    passwd "$user"
+                    ;;
+            esac
+            state=$(passwd -S "$user" | awk '{print $2}')
+            [[ $state == P || $state == PS ]] || fail "No usable password for $user"
             # Default Rocky useradd assigns subids. Check coverage and overlaps.
             for file in /etc/subuid /etc/subgid; do
                 awk -F: -v u="$user" -v uid="$uid" '
@@ -80,8 +147,9 @@ setup|verify)
             systemctl set-property "user-$uid.slice" CPUQuota=100% MemoryHigh=1G MemoryMax=1536M TasksMax=512
             as_user "$user" podman image exists "$IMAGE" || as_user "$user" podman load -i "$SHARED/base.tar"
             as_user "$user" podman run --rm --pull=never "$IMAGE" echo "OK: $user"
-            echo "$user: HTTP port $((18080+i)) (SSH credentials must be configured separately)"
+            echo "$user: HTTP port $((18080+i))"
         done
+        configure_lab_ssh
     else
         name="lab-check-$(cat /proc/sys/kernel/random/uuid)"
         users=()
